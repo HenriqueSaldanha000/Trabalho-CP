@@ -3,16 +3,20 @@
  *
  * Dupla:
  *   - Henrique Saldanha Mendes Veloso
- *   - Nome 2
+ *   - João Vitor Ferreira Pena
  *
- * Tempos de execução (K = 13, MAX_ITER = 300):
- *   Sequencial:   ____ s
- *   1 thread:     ____ s
- *   2 threads:    ____ s
- *   4 threads:    ____ s
- *   8 threads:    ____ s
- *   16 threads:   ____ s
- *   32 threads:   ____ s
+ * Tempo de execução (K = 13, MAX_ITER = 300):
+ *   Sequencial:
+ *   
+ *   OpenMP :
+ *   1 thread: 
+ *   2 threads:
+ *   4 threads:
+ *   8 threads:
+ *   16 threads:
+ *   32 threads:
+ * 
+ *   CUDA:
  */
 
 #include <stdio.h>
