@@ -6,17 +6,17 @@
  *   - João Vitor Ferreira Pena
  *
  * Tempo de execução (K = 13, MAX_ITER = 300):
- *   Sequencial:
- *   
+ *   Sequencial: 22.617 s
+ *
  *   OpenMP :
- *   1 thread: 
- *   2 threads:
- *   4 threads:
- *   8 threads:
- *   16 threads:
- *   32 threads:
+ *   1 thread: 22.208 s
+ *   2 threads: 11.433 s
+ *   4 threads: 6.448 s
+ *   8 threads: 4.880 s
+ *   16 threads: 3.637 s
+ *   32 threads: 3.214 s
  * 
- *   CUDA:
+ *   CUDA: 0.747 s
  */
 
 #include <stdio.h>
