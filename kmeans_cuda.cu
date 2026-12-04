@@ -26,6 +26,10 @@
 #include <time.h>
 
 #define D 68
+/*
+    THREADS é o número de threads por bloco e BLOCOS é o máximo de blocos lançados.
+    Se tiver mais pontos que threads, cada thread processa mais de um ponto (ver o for do kernel).
+*/
 #define THREADS 256
 #define BLOCOS 1024
 
@@ -83,9 +87,20 @@ static float *ler_base(const char *arquivo, int n_max, int *n_lidos)
     return pontos;
 }
 
+/*
+    Kernel que roda na GPU. Junta os dois passos do K-means que no sequencial são separados:
+    achar o centroide mais próximo de cada ponto e somar as coordenadas dos pontos de cada grupo.
+    Assim cada ponto é lido da memória uma vez só por iteração.
+    Cada thread cuida de um ponto, porque os pontos são independentes uns dos outros.
+*/
 __global__ void atribuir(const float *pontos, int n, int k, const float *centroides,
                          int *rotulo, double *soma, int *cont, int *mudancas)
 {
+    /*
+        Cada bloco tem a sua própria soma e contagem na memória compartilhada (que é bem mais rápida que a global).
+        É parecido com o reduction do OpenMP: primeiro cada bloco soma os seus pontos, e no final do kernel
+        junta tudo na memória global. Isso evita que milhares de threads façam atomicAdd no mesmo endereço global.
+    */
     extern __shared__ double s_soma[];
     int *s_cont = (int *)(s_soma + k * D);
 
@@ -93,8 +108,13 @@ __global__ void atribuir(const float *pontos, int n, int k, const float *centroi
         s_soma[j] = 0.0;
     for (int c = threadIdx.x; c < k; c += blockDim.x)
         s_cont[c] = 0;
+    // espera todas as threads do bloco zerarem a memória compartilhada antes de começar a somar
     __syncthreads();
 
+    /*
+        Cada thread pega o ponto do seu índice global e depois pula de gridDim.x * blockDim.x em gridDim.x * blockDim.x
+        (o total de threads lançadas), até passar de n. Assim todos os pontos são processados mesmo com o número de blocos limitado.
+    */
     for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
     {
         const float *p = &pontos[(size_t)i * D];
@@ -120,15 +140,19 @@ __global__ void atribuir(const float *pontos, int n, int k, const float *centroi
         if (rotulo[i] != melhor)
         {
             rotulo[i] = melhor;
+            // várias threads podem contar mudança ao mesmo tempo (condição de corrida), por isso o atomicAdd
             atomicAdd(mudancas, 1);
         }
 
+        // threads do mesmo bloco podem cair no mesmo grupo, então a soma na memória compartilhada também é atômica
         atomicAdd(&s_cont[melhor], 1);
         for (int d = 0; d < D; d++)
             atomicAdd(&s_soma[melhor * D + d], (double)p[d]);
     }
+    // espera o bloco todo terminar de somar antes de mandar o resultado para a memória global
     __syncthreads();
 
+    // cada bloco soma o seu resultado parcial na soma global (de novo atômico, porque vários blocos escrevem no mesmo lugar)
     for (int j = threadIdx.x; j < k * D; j += blockDim.x)
         atomicAdd(&soma[j], s_soma[j]);
     for (int c = threadIdx.x; c < k; c += blockDim.x)
@@ -144,6 +168,10 @@ static int kmeans(const float *pontos, int n, int k, int max_iter,
     for (int c = 0; c < k; c++)
         memcpy(&centroides[c * D], &pontos[(size_t)c * (n / k) * D], D * sizeof(float));
 
+    /*
+        A GPU tem a sua própria memória, então é preciso alocar nela (cudaMalloc) os vetores usados pelo kernel.
+        Os vetores com prefixo d_ ficam na GPU.
+    */
     float *d_pontos, *d_centroides;
     double *d_soma;
     int *d_cont, *d_rotulo, *d_mudancas;
@@ -154,9 +182,15 @@ static int kmeans(const float *pontos, int n, int k, int max_iter,
     cudaMalloc(&d_rotulo, (size_t)n * sizeof(int));
     cudaMalloc(&d_mudancas, sizeof(int));
 
+    /*
+        Os pontos (cerca de 670 MB) são copiados para a GPU uma vez só, antes das iterações, porque não mudam.
+        Os rótulos também ficam na GPU o tempo todo e só voltam para a CPU no final.
+        O memset com 0xFF deixa todos os rótulos em -1, igual ao sequencial, para que na 1ª iteração todo ponto conte como mudança.
+    */
     cudaMemcpy(d_pontos, pontos, (size_t)n * D * sizeof(float), cudaMemcpyHostToDevice);
     cudaMemset(d_rotulo, 0xFF, (size_t)n * sizeof(int));
 
+    // tamanho da memória compartilhada de cada bloco: soma (k * D doubles) + contagem (k ints)
     size_t compartilhada = (size_t)k * D * sizeof(double) + k * sizeof(int);
     int blocos = (n + THREADS - 1) / THREADS;
     if (blocos > BLOCOS)
@@ -167,6 +201,7 @@ static int kmeans(const float *pontos, int n, int k, int max_iter,
     {
         int mudancas;
 
+        // a cada iteração manda os centroides novos para a GPU e zera as somas, contagens e mudanças
         cudaMemcpy(d_centroides, centroides, (size_t)k * D * sizeof(float), cudaMemcpyHostToDevice);
         cudaMemset(d_soma, 0, (size_t)k * D * sizeof(double));
         cudaMemset(d_cont, 0, (size_t)k * sizeof(int));
@@ -175,6 +210,11 @@ static int kmeans(const float *pontos, int n, int k, int max_iter,
         atribuir<<<blocos, THREADS, compartilhada>>>(d_pontos, n, k, d_centroides,
                                                      d_rotulo, d_soma, d_cont, d_mudancas);
 
+        /*
+            Traz de volta só as somas, as contagens e o número de mudanças (poucos bytes).
+            A divisão para achar os novos centroides é feita na CPU, porque são só k * D contas,
+            não vale a pena lançar outro kernel. O cudaMemcpy também espera o kernel terminar.
+        */
         cudaMemcpy(soma, d_soma, (size_t)k * D * sizeof(double), cudaMemcpyDeviceToHost);
         cudaMemcpy(cont, d_cont, (size_t)k * sizeof(int), cudaMemcpyDeviceToHost);
         cudaMemcpy(&mudancas, d_mudancas, sizeof(int), cudaMemcpyDeviceToHost);
@@ -231,6 +271,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    // inicializa a GPU antes de começar a medir, para o tempo de iniciar o CUDA não entrar no tempo do K-means
     cudaFree(0);
 
     float *centroides = (float *)malloc((size_t)k * D * sizeof(float));

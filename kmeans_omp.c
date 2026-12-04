@@ -96,7 +96,7 @@ static int kmeans(const float *pontos, int n, int k, int max_iter,
         int mudancas = 0;
 
         /*
-            Paraleliza o processo de descobrir de qual centroide cada ponto esta mais proximo. 
+            Paraleliza o processo de descobrir de qual centroide cada ponto está mais próximo.
             É tranquilo de paralelizar porque cada ponto é totalmente independente um do outro, 
             então cada thread processa um conjunto de pontos sem se atrapalharem.
             O único problema que poderia dar é que a contagem de mudanças é uma condição de corrida, 
